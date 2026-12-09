@@ -208,8 +208,6 @@ function detail(sourceId) {
     title: section + " · 直播",
     videoUrl: entry.urls[0],
     currentEpisode: 1,
-    pageUrl: CONFIG.referer,
-    referer: CONFIG.referer,
     mediaType: "live",
   };
   return { drama: dramaOf(entry), chapters: [chapter] };
@@ -226,7 +224,8 @@ function resolveMedia(task) {
     if (entry) url = entry.urls[0];
   }
   if (!/^https?:\/\//i.test(url)) throw new Error("直播地址缺失，请刷新频道后重试");
-  return { url: url, referer: CONFIG.referer };
+  // 不传 referer：直播 CDN 普遍不做防盗链，带上站外 Referer 反而可能触发反爬。
+  return { url: url };
 }
 
 // ---------- 推荐 ----------

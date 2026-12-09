@@ -1,0 +1,18 @@
+{
+  "id": "zhibo",
+  "name": "直播频道",
+  "version": "1.0.0",
+  "description": "直播频道：央卫视、地方台、港澳台、影视，构建期全量探活，只上当前能播的台。",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "raw.githubusercontent.com",
+    "cdn.jsdelivr.net",
+    "fastly.jsdelivr.net"
+  ],
+  "baseUrl": "https://github.com/zhao-zg/zhibo",
+  "capabilities": [
+    "search"
+  ]
+}

@@ -27,6 +27,8 @@ devices / rankings / seasons / cover / metadata / catalogState / mediaAuth` 这 
 不改 App 也要能看直播，先解决"有没有"，UI 语义等 App 加了直播页再换。
 
 分类直接映射到频道分区，封面用台标，卡片副标题用分组名。
+外链台标失效时自动生成文字台标（`logos/{id}.png`，按分区着色），由
+jsdelivr 托管，任何图床挂掉都不会出现空白封面。
 频道列表已整理排序：CCTV 按频道号、卫视按知名度、地方台按省份分组。
 
 ## 播放失败会自动换线路

@@ -190,6 +190,91 @@ def probe(url, ua=None):
     return False, kind_of(url), ms, f"非流: {ctype[:30]}"
 
 
+# ---------- 台标自愈：失效图床 → 本地生成文字台标 ----------
+from PIL import Image, ImageDraw, ImageFont
+import os
+
+CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+UA = {'User-Agent': 'Mozilla/5.0 (Linux; Android 13)'}
+SELF = 'https://gcore.jsdelivr.net/gh/zhao-zg/zhibo@main/logos/{}.png'
+PALETTE = {
+    '央卫视': ((190, 32, 48), (140, 18, 32)),
+    '地方台': ((28, 92, 160), (16, 60, 112)),
+    '港澳台': ((110, 60, 170), (72, 36, 122)),
+    '影视':   ((196, 108, 24), (140, 72, 12)),
+}
+DEFAULT_BG = ((70, 90, 110), (44, 58, 74))
+FONT_CANDIDATES = ['C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf']
+
+def load_font(size):
+    for p in FONT_CANDIDATES:
+        if os.path.exists(p):
+            try: return ImageFont.truetype(p, size)
+            except Exception: pass
+    return ImageFont.load_default()
+
+def encodeURI(u):
+    p = urllib.parse.urlsplit(u)
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, urllib.parse.quote(p.path), p.query, ''))
+
+def alive(url):
+    if not url: return False
+    try:
+        req = urllib.request.Request(encodeURI(url), headers=UA)
+        with urllib.request.urlopen(req, timeout=10, context=CTX) as r:
+            b = r.read(2048); ct = r.headers.get('content-type', '')
+        return r.status == 200 and (b[:4] == b'\x89PNG' or b[:2] == b'\xff\xd8' or 'image' in ct or b[:4] == b'RIFF' or b[:2] == b'BM')
+    except Exception:
+        return False
+
+def make_logo(name, section, out_path, size=256):
+    top, bottom = PALETTE.get(section, DEFAULT_BG)
+    img = Image.new('RGB', (size, size), top)
+    d = ImageDraw.Draw(img)
+    for y in range(size):
+        t = y / size
+        d.line([(0, y), (size, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)))
+    text = (name or '').strip(); margin = 18; avail = size - margin * 2
+    max_per_line = 4 if len(text) > 4 else len(text)
+    cut = (len(text) + 1) // 2
+    lines = [text] if len(text) <= max_per_line else [text[:cut], text[cut:]]
+    font = None
+    for fs in range(96, 17, -2):
+        font = load_font(fs)
+        w = max(d.textbbox((0, 0), ln, font=font)[2] for ln in lines)
+        if w <= avail: break
+    ascent, descent = font.getmetrics()
+    lh = ascent + descent + 4
+    y0 = (size - lh * len(lines)) // 2
+    for i, ln in enumerate(lines):
+        bb = d.textbbox((0, 0), ln, font=font)
+        d.text(((size - (bb[2]-bb[0])) // 2 - bb[0], y0 + i * lh), ln, font=font, fill=(255, 255, 255))
+    img.save(out_path, 'PNG', optimize=True)
+
+def _heal_main(path, logos_dir):
+    data = json.load(open(path, encoding='utf-8'))
+    rows = data['channels']
+    def check(r):
+        return r, alive(r.get('logo'))
+    with concurrent.futures.ThreadPoolExecutor(24) as ex:
+        results = list(ex.map(check, rows))
+    dead = [r for r, ok in results if not ok]
+    print(f'台标现状：{len(rows)-len(dead)} 可用 / {len(dead)} 失效')
+    os.makedirs(logos_dir, exist_ok=True)
+    for r in dead:
+        fn = r['id'] + '.png'
+        make_logo(r['name'], r['section'], os.path.join(logos_dir, fn))
+        r['logo'] = SELF.format(r['id'])
+    print(f'自托管生成 {len(dead)} 张，logo 已指向 jsdelivr')
+    json.dump(data, open(path, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+
+
+
+def heal_logos(out_dir: Path):
+    """channels.json 里失效的台标换成自托管文字台标。"""
+    _heal_main(str(out_dir / "channels.json"), str(out_dir / "logos"))
+
+
 def main():
     out_dir = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -349,6 +434,8 @@ def main():
     payload = {"generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "channels": rows}
     (out_dir / "channels.json").write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print("输出", out_dir / "channels.json", f"{(out_dir / 'channels.json').stat().st_size} bytes")
+    heal_logos(out_dir)
+    print("台标已自愈")
 
 
 if __name__ == "__main__":

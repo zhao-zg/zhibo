@@ -39,6 +39,20 @@ const PAGE_SIZE = 60;
 // 1 条首选 + 3 条备用，正好用满播放器的 3 次自动重试。
 const MAX_ROUTES = 4;
 
+// wsrv.nl 实测能抓到的台标域名；抓不到的直接回退原图，
+// 避免这些频道的封面变成加载失败占位图。
+const WSRV_HOSTS = [
+  "raw.githubusercontent.com",
+  "gcore.jsdelivr.net",
+  "cdn.jsdelivr.net",
+  "fastly.jsdelivr.net",
+  "testingcf.jsdelivr.net",
+  "gitee.com",
+  "ghproxy.net",
+  "emyfs.bs2cdn.yy.com",
+  "downhdlogo.yy.com",
+];
+
 const SECTION_ORDER = ["央卫视", "地方台", "港澳台", "影视"];
 const SECTION_IDS = { "央卫视": "ys", "地方台": "df", "港澳台": "gat", "影视": "ysj" };
 const SECTION_NAMES = { ys: "央卫视", df: "地方台", gat: "港澳台", ysj: "影视" };
@@ -214,6 +228,22 @@ function sortedChannels() {
   return ordered;
 }
 
+// 台标多为 2:1 横屏，直接塞进 2:3 海报位会被 App 的 BoxFit.cover 放大裁切，
+// 左右各切掉 1/3，台标内容几乎全被切没。这里用 wsrv.nl 把台标 contain 进一张
+// 2:3 画布，上下补深色背景，App 端仍按 cover 显示时正好整张画布完整呈现，
+// 台标不放大、不裁切，内容清晰可辨。wsrv 抓不到的自建域名直接回退原图。
+function coverOf(logo) {
+  const url = s(logo).trim();
+  if (!/^https?:\/\//i.test(url)) return "";
+  const host = (/^https?:\/\/([^\/:]+)/i.exec(url) || [])[1] || "";
+  if (WSRV_HOSTS.indexOf(host.toLowerCase()) < 0) return url;
+  return (
+    "https://wsrv.nl/?url=" +
+    encodeURIComponent(url) +
+    "&w=400&h=600&fit=contain&bg=0D0D0D"
+  );
+}
+
 function dramaOf(entry) {
   const section = sectionOf(entry);
   const routes = entry.urls.length;
@@ -228,7 +258,7 @@ function dramaOf(entry) {
     categoryName: section,
     episodes: 1,
   };
-  if (entry.logo) drama.cover = entry.logo;
+  if (entry.logo) drama.cover = coverOf(entry.logo);
   const bits = [section];
   if (entry.group && entry.group !== section) bits.push(entry.group);
   drama.desc = entry.name + " · " + bits.join(" / ") + " 直播间";

@@ -140,7 +140,11 @@ function load() {
           name: name,
           section: txt(row.section, 12),
           group: txt(row.group, 24),
-          logo: /^https?:\/\//i.test(s(row.logo)) ? s(row.logo) : "",
+          // 台标 URL 可能含中文（湖南卫视.png）：编码一次，
+          // 但别对已经是 ASCII 的再编码，否则 %XX 会被二次转义。
+          logo: /^https?:\/\//i.test(s(row.logo))
+            ? (/^[\x20-\x7E]+$/.test(s(row.logo)) ? s(row.logo) : encodeURI(s(row.logo)))
+            : "",
           urls: urls.slice(0, MAX_ROUTES),
           ms: num(row.ms),
         });

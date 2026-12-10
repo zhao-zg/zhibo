@@ -1,10 +1,11 @@
 """刷新 channels.json：拉公开 IPTV 清单 + 4K-Zhuiju 已探活资产，
-全量探活后只保留当前可播的频道。
+全量探活后只保留当前能播的频道，并为单线频道补一条备用线路。
 
 用法：python probe.py [输出目录，默认当前目录]
 """
 import concurrent.futures
 import json
+import threading
 import re
 import ssl
 import sys
@@ -37,11 +38,11 @@ SECTION_BY_GROUP = [
 KEEP_SECTIONS = ("央卫视", "地方台", "港澳台", "影视")
 
 
-def fetch(url, timeout=TIMEOUT, ua=None):
+def fetch(url, timeout=TIMEOUT, ua=None, limit=262144):
     req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "*/*"})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
-            return r.status, r.read(), r.headers.get("content-type", "")
+            return r.status, r.read(limit), r.headers.get("content-type", "")
     except urllib.error.HTTPError as e:
         return e.code, b"", ""
     except Exception:
@@ -72,6 +73,9 @@ def kind_of(url):
 def norm_name(name):
     text = re.sub(r"[\s\u3000·\-_（）()\[\]【】]", "", name or "").upper()
     text = text.replace("ＣＣＴＶ", "CCTV").replace("CCTV-", "CCTV")
+    # 「CCTV怀旧剧场」和「怀旧剧场」是同一个台：CCTV 前缀只在跟数字时有意义。
+    text = re.sub(r"^CCTV(?!\d)", "", text)
+    text = text.replace("记录", "纪录")
     text = re.sub(r"(高清|超清|标清|蓝光|HD|SD|4K|1080P|720P)$", "", text)
     text = re.sub(r"(\d+)综合$", r"\1", text)
     return text
@@ -130,11 +134,33 @@ def section_of(group, name):
     return "影视"
 
 
+_HOST_LIMIT = {}
+_HOST_LOCK = threading.Lock()
+
+
+def host_slot(host):
+    with _HOST_LOCK:
+        sem = _HOST_LIMIT.get(host)
+        if sem is None:
+            sem = threading.Semaphore(2)
+            _HOST_LIMIT[host] = sem
+    return sem
+
+
 def probe(url, ua=None):
-    """返回 (ok, kind, ms, 说明)。"""
+    """返回 (ok, kind, ms, 说明)。读多少都截断，直播流是没有尽头的。"""
     start = time.time()
     agent = ua or UA
-    code, body, ctype = fetch(safe(url), ua=agent)
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except Exception:
+        host = ""
+    sem = host_slot(host)
+    sem.acquire()
+    try:
+        code, body, ctype = fetch(safe(url), ua=agent, limit=24576)
+    finally:
+        sem.release()
     ms = int((time.time() - start) * 1000)
     if code != 200 or not body:
         return False, kind_of(url), ms, f"HTTP {code}"
@@ -145,7 +171,7 @@ def probe(url, ua=None):
             if not lines:
                 return False, "M3U8", ms, "master 无变体"
             variant = lines[0] if lines[0].startswith("http") else urllib.parse.urljoin(url, lines[0])
-            code2, body2, _ = fetch(safe(variant), ua=agent)
+            code2, body2, _ = fetch(safe(variant), ua=agent, limit=24576)
             head = body2[:8000].decode("utf-8", "replace")
             if code2 != 200 or not head.lstrip().startswith("#EXTM3U"):
                 return False, "M3U8", ms, f"variant HTTP {code2}"
@@ -153,7 +179,7 @@ def probe(url, ua=None):
         if not lines:
             return False, "M3U8", ms, "无分片"
         seg = lines[0] if lines[0].startswith("http") else urllib.parse.urljoin(url, lines[0])
-        code3, body3, _ = fetch(safe(seg), timeout=5, ua=agent)
+        code3, body3, _ = fetch(safe(seg), timeout=5, ua=agent, limit=4096)
         if code3 != 200 or not body3:
             return False, "M3U8", ms, f"seg HTTP {code3}"
         return True, "M3U8", ms, "ok"
@@ -179,6 +205,10 @@ def main():
             return
         if ".php" in low and ".m3u8" not in low:
             pass
+        if re.search("更新时间|更新至|公告", group or ""):
+            return
+        if re.match(r"^[0-9 每日更新:./-]+$", name.strip()):
+            return
         key = norm_name(name)
         if not key:
             return
@@ -199,7 +229,7 @@ def main():
             entry["origins"].append(origin)
 
     for tag, url in SOURCES_M3U:
-        code, body, _ = fetch(url, timeout=30)
+        code, body, _ = fetch(url, timeout=30, limit=8 << 20)
         if code != 200 or not body:
             print(f"[src] {tag} 拉取失败 HTTP {code}")
             continue
@@ -209,7 +239,7 @@ def main():
         for it in items:
             add(it["name"], it["group"], it["logo"], it["ua"], it["url"], tag)
 
-    code, body, _ = fetch(SOURCE_JSON, timeout=30)
+    code, body, _ = fetch(SOURCE_JSON, timeout=30, limit=8 << 20)
     if code == 200 and body:
         rows = json.loads(body.decode("utf-8", "replace"))
         print(f"[src] 4K-Zhuiju {len(rows)} 条")
@@ -227,13 +257,38 @@ def main():
 
     print(f"去重后 {len(order)} 个频道，{sum(len(c['lines']) for c in channels.values())} 条线路")
 
-    jobs = [(key, line) for key in order for line in channels[key]["lines"]]
+    jobs = []
+    for key in order:
+        entry = channels[key]
+        # 每个频道最多探 6 条候选（按主机轮转），把「备选线路」也探出来：
+        # App 播放失败会自动换下一条，所以要知道哪条真的活、延迟多少。
+        budget = 6
+        buckets = defaultdict(list)
+        for line in entry["lines"]:
+            try:
+                host = urllib.parse.urlsplit(line["url"]).hostname or ""
+            except Exception:
+                host = ""
+            buckets[host].append(line)
+        picked = []
+        while len(picked) < budget and any(buckets.values()):
+            for host in list(buckets):
+                if not buckets[host]:
+                    del buckets[host]
+                    continue
+                picked.append(buckets[host].pop(0))
+                if len(picked) >= budget:
+                    break
+        jobs.extend((key, line) for line in picked)
+    print(f"待探测 {len(jobs)} 条线路")
     alive = defaultdict(list)
     dead = Counter()
+    probed = set()  # 已探测过的 (key, url)；备选线只从未探测过的里挑
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
         futures = {pool.submit(probe, line["url"], line["ua"]): (key, line) for key, line in jobs}
         for i, future in enumerate(concurrent.futures.as_completed(futures), 1):
             key, line = futures[future]
+            probed.add((key, line["url"]))
             ok, kind, ms, why = future.result()
             if ok:
                 alive[key].append({"url": line["url"], "kind": kind, "ua": line["ua"], "ms": ms})
@@ -248,13 +303,41 @@ def main():
         if not lines:
             continue
         entry = channels[key]
+        # 探活的按延迟排前面（App 先用最快的）；最多 4 条 ——
+        # guoapp 的 PlaybackRecovery.maxAttempts=3，再多的线路也轮不到。
+        picked = [{"url": l["url"], "kind": l["kind"], "ua": l["ua"], "alive": 1} for l in lines[:4]]
+        if len(picked) < 2:
+            # 只有一条活线时再补候选兜底（播放器至少还有一次自动重试的机会）。
+            # 顺序很重要：先挑**没探测过**的线，再退而求其次挑探过失败的 ——
+            # 已经探明死掉的线路不该再进清单。
+            have = {l["url"] for l in picked}
+            hosts = set()
+            for l in picked:
+                try:
+                    hosts.add(urllib.parse.urlsplit(l["url"]).hostname)
+                except Exception:
+                    pass
+            candidates = []
+            for line in entry["lines"]:
+                if line["url"] in have:
+                    continue
+                try:
+                    h = urllib.parse.urlsplit(line["url"]).hostname
+                except Exception:
+                    h = ""
+                if h in hosts:
+                    continue
+                candidates.append((1 if (key, line["url"]) in probed else 0, line))
+            candidates.sort(key=lambda x: x[0])
+            for _, line in candidates[:2]:
+                picked.append({"url": line["url"], "kind": kind_of(line["url"]), "ua": line["ua"], "alive": 0})
         rows.append({
             "id": "live_" + format(zlib.crc32(entry["name"].encode()) & 0xFFFFFFFF, "08x"),
             "name": entry["name"],
             "section": entry["section"],
             "group": entry["group"],
             "logo": entry["logo"],
-            "lines": [{"url": l["url"], "kind": l["kind"], "ua": l["ua"]} for l in lines[:3]],
+            "lines": picked,
             "ms": lines[0]["ms"],
         })
 

@@ -6,8 +6,10 @@
 
 - 模块标识：`zhibo`
 - 清单地址：<https://raw.githubusercontent.com/zhao-zg/zhibo/main/channels.json>
-- 数据来源：Guovin/iptv-api、Kimentanm/aptv、vbskycn/iptv 的公开清单 +
+- 数据来源：CCSH/IPTV、Guovin/iptv-api、Kimentanm/aptv、vbskycn/iptv 的公开清单 +
   4K-Zhuiju 的已探活资产（去重合并后逐条探测）
+- 手工兜底：公开清单长期缺 CCTV 主频道，`probe.py` 的 `EXTRA` 里补了一组按台号的
+  txiptv 镜像（CCTV-1/2/4/5/6/7/8/10/11/14/15），失效会被探活自动剔除
 - 能力：分类 / 目录 / 搜索 / 详情 / 播放地址（含备用线路）
 
 ## 安装
@@ -47,12 +49,20 @@ jsdelivr 托管，任何图床挂掉都不会出现空白封面。
 
 ```bash
 python probe.py            # 拉公开清单 + 全量探活，写 channels.json
-git add channels.json && git commit -m "chore: 刷新频道清单" && git push
+git add channels.json logos && git commit -m "chore: 刷新频道清单" && git push
 ```
 
-探活标准与 App 一致：HLS 走 `播放列表 → 变体 → 首个分片` 三级，FLV / MP4 取文件头。
-同一频道保留最多 4 条存活线路（按延迟排序，模块按顺序当首选和备用），
-只有一条活线时再补 1-2 条未探测的候选兜底；完全没有活线的频道才会被剔除。
+探活标准与 App 一致：HLS 必须一路下钻到**真正的媒体分片**（TS 同步字节 / MP4 ftyp /
+FLV 头，且不小于 1KB），直链看文件头。只返回 playlist 的地址（`catvod.php` 那种
+`segment_000.ts` 又指回同一个 m3u8 的自引用）一律判死 —— 播放器会把它当 TS 解析然后卡住。
+每条线路顺便用前缀 512KB 的读取耗时估算码率，`channels.json` 里记 `kbps` 并按降序排列，
+模块默认播第一条就是最快的线。
+
+同一频道保留最多 4 条存活线路（按码率排序，模块按顺序当首选和备用），只有一条活线时
+再补 1-2 条**看起来是直出流**的未探测候选兜底；完全没有活线的频道才会被剔除。
+
+存活频道少于上一次的 60% 时脚本会拒绝覆盖（源站集体抽风时不会把线上清单写空），
+需要强刷就手动删掉 `channels.json` 再跑。
 
 ## 说明
 

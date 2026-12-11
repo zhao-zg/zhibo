@@ -168,6 +168,8 @@ def host_slot(host):
 
 MEDIA_MIN_BYTES = 1024
 SPEED_READ = 262144
+# 补线阶段最多再探这么多条（单线频道按需分配，先到先得）。
+FILL_LIMIT = 1500
 
 
 def is_media(head, ctype):
@@ -531,6 +533,50 @@ def main():
                     maybe[key].append(line)
             if i % 200 == 0:
                 print(f"  探测 {i}/{len(jobs)}")
+
+    # 补线：只探到一条活线的频道，再翻一批没探过的直出候选去探，
+    # 探通了就补到最多 4 条。单线频道首选一挂就没有备用线路，是现在的主要短板。
+    fill = []
+    for key in order:
+        have = alive.get(key, [])
+        want = 4 - len(have)
+        if want <= 0 or len(fill) >= FILL_LIMIT:
+            continue
+        hosts = set()
+        for item in have:
+            try:
+                hosts.add(urllib.parse.urlsplit(item["url"]).hostname)
+            except Exception:
+                pass
+        for line in channels[key]["lines"]:
+            if want <= 0 or len(fill) >= FILL_LIMIT:
+                break
+            if (key, line["url"]) in probed or not looks_direct(line["url"]):
+                continue
+            try:
+                h = urllib.parse.urlsplit(line["url"]).hostname
+            except Exception:
+                h = ""
+            if h in hosts:
+                continue
+            hosts.add(h)
+            probed.add((key, line["url"]))
+            fill.append((key, line))
+            want -= 1
+    if fill:
+        print(f"补线探测 {len(fill)} 条")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+            futures = {pool.submit(probe, line["url"], line["ua"]): (key, line) for key, line in fill}
+            for i, future in enumerate(concurrent.futures.as_completed(futures), 1):
+                key, line = futures[future]
+                ok, kind, ms, kbs, why = future.result()
+                if ok:
+                    alive[key].append({"url": line["url"], "kind": kind, "ua": line["ua"],
+                                       "ms": ms, "kbs": kbs})
+                elif why in ("HTTP 0", "HTTP 403"):
+                    maybe[key].append(line)
+                if i % 200 == 0:
+                    print(f"  补线 {i}/{len(fill)}")
 
     rows = []
     for key in order:

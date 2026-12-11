@@ -25,16 +25,17 @@
 const CONFIG = {
   id: "zhibo",
   name: "直播频道",
-  // 清单镜像，按顺序试；raw 优先，jsdelivr 兜底国内直连失败的情况。
+  // 清单镜像，按顺序试。raw 最新但国内经常连不上，jsdelivr 两个边缘兜底；
+  // 首开最多等 3 × 8 秒，比原来的 3 × 15 秒少一半以上。
   indexUrls: [
     "https://raw.githubusercontent.com/zhao-zg/zhibo/main/channels.json",
-    "https://cdn.jsdelivr.net/gh/zhao-zg/zhibo@main/channels.json",
     "https://fastly.jsdelivr.net/gh/zhao-zg/zhibo@main/channels.json",
+    "https://cdn.jsdelivr.net/gh/zhao-zg/zhibo@main/channels.json",
   ],
 };
 
 const UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
-const TIMEOUT_MS = 15000;
+const TIMEOUT_MS = 8000;
 const PAGE_SIZE = 60;
 // 1 条首选 + 3 条备用，正好用满播放器的 3 次自动重试。
 const MAX_ROUTES = 4;

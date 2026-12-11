@@ -1,8 +1,8 @@
 {
   "id": "zhibo",
   "name": "直播频道",
-  "version": "1.1.2",
-  "description": "直播频道：央卫视 CCTV 全 18 路、地方台、港澳台、影视。每条频道带多条线路自动切换，播放失败自动换线。",
+  "version": "1.1.3",
+  "description": "直播频道：央卫视 CCTV 全 18 路、地方台、港澳台、影视。每条频道带多条实测线路自动切换，播放失败自动换线。",
   "runtime": "js",
   "api": 1,
   "adult": false,

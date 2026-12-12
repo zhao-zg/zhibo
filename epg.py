@@ -32,6 +32,14 @@ MIN_MINUTES = 1
 MAX_MINUTES = 24 * 60
 MAX_DESCRIPTION = 80
 MAX_TITLE = 80
+# 归一化后的别名：键是本站频道名，值是 51zmt 的叫法。
+ALIASES = {
+    "CETV1": "中国教育1",
+    "CETV2": "中国教育2",
+    "TVBPEARL": "明珠",
+    "TVBJ2": "J2",
+    "TVB翡翠": "翡翠",
+}
 
 
 def fetch(url, timeout=180):
@@ -111,10 +119,12 @@ def norm_name(name):
     text = re.sub(r"[\s\u3000·\-_（）()\[\]【】]", "", name or "").upper()
     text = text.replace("ＣＣＴＶ", "CCTV").replace("CCTV-", "CCTV")
     text = re.sub(r"^CCTV(?!\d)", "", text)
-    text = text.replace("记录", "纪录")
+    text = text.replace("记录", "纪录").replace("精采", "精彩")
     text = re.sub(r"(高清|超清|标清|蓝光|HD|SD|4K|1080P|720P)$", "", text)
     text = re.sub(r"(\d+)综合$", r"\1", text)
-    return text
+    if len(text) > 2:
+        text = re.sub(r"台$", "", text)
+    return ALIASES.get(text, text)
 
 
 def main():

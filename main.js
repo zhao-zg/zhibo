@@ -308,8 +308,8 @@ const EPG_URLS = [
 ];
 const EPG_TIMEOUT_MS = 20000;
 const EPG_RETRY_MS = 300000;
-// 节目单本身 48 小时一轮，半小时拉一次足够新；App 长驻时不重启也能换到新数据。
-const EPG_TTL_MS = 1800000;
+// 节目单 3 小时生成一次，一小时拉一次足够；App 长驻不重启也能换到新数据。
+const EPG_TTL_MS = 3600000;
 let epgMap = null;
 let epgAt = 0;
 

@@ -308,14 +308,16 @@ const EPG_URLS = [
 ];
 const EPG_TIMEOUT_MS = 20000;
 const EPG_RETRY_MS = 300000;
+// 节目单本身 48 小时一轮，半小时拉一次足够新；App 长驻时不重启也能换到新数据。
+const EPG_TTL_MS = 1800000;
 let epgMap = null;
 let epgAt = 0;
 
 function loadEpg() {
-  if (epgMap && Object.keys(epgMap).length) return epgMap;
-  if (epgAt && Date.now() - epgAt < EPG_RETRY_MS) return epgMap || {};
+  const loaded = epgMap && Object.keys(epgMap).length > 0;
+  const ttl = loaded ? EPG_TTL_MS : EPG_RETRY_MS;
+  if (epgAt && Date.now() - epgAt < ttl) return epgMap || {};
   epgAt = Date.now();
-  epgMap = {};
   for (const url of EPG_URLS) {
     try {
       const body = get(url, EPG_TIMEOUT_MS).replace(/^\uFEFF/, "").trim();
@@ -326,9 +328,10 @@ function loadEpg() {
       epgMap = rows;
       return epgMap;
     } catch (error) {
-      // 换下一个镜像；都失败就是没有节目单。
+      // 换下一个镜像；都失败就继续用上一次的节目单。
     }
   }
+  if (!epgMap) epgMap = {};
   return epgMap;
 }
 

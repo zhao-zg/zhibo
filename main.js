@@ -91,12 +91,12 @@ function norm(value) {
     .replace(/[\s\u3000,，。.、!！?？:：;；'"“”‘’()（）\[\]【】《》<>\/\\|+&%$#@~`^*_\-]+/g, "");
 }
 
-function get(url) {
+function get(url, timeoutMs) {
   const resp = host.fetch({
     method: "GET",
     url: url,
     headers: { "User-Agent": UA, "Accept": "application/json, */*" },
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: timeoutMs || TIMEOUT_MS,
   });
   if (resp.status < 200 || resp.status >= 300) throw new Error("HTTP " + resp.status);
   return s(resp.body);
@@ -268,6 +268,131 @@ function dramaOf(entry) {
   return drama;
 }
 
+// ---------- 直播能力（api 3）----------
+//
+// App 的直播页只认这四个导出：分区、频道、正在播、节目单。
+// 播放仍走 detail + resolveMedia（章节带 mediaType: "live"），这里不重复实现播放。
+
+function liveCategories() {
+  return categories();
+}
+
+function liveChannelOf(entry) {
+  const channel = {
+    id: entry.id,
+    dramaId: host.dramaId(entry.id),
+    name: entry.name,
+    group: entry.group || sectionOf(entry),
+    lines: entry.urls.length,
+    // 有 EPG 时 liveNow 返回内容；这里乐观置 true，没有节目单也只是空响应。
+    epg: true,
+  };
+  if (entry.logo) channel.logo = coverOf(entry.logo);
+  return channel;
+}
+
+function liveChannels(category) {
+  const wanted = SECTION_NAMES[txt(category, 12)] || "";
+  const out = [];
+  for (const entry of sortedChannels()) {
+    if (wanted && sectionOf(entry) !== wanted) continue;
+    out.push(liveChannelOf(entry));
+  }
+  return out;
+}
+
+// EPG 单独一个文件，首次用到才拉；拉不到就当没有节目单，不影响看台。
+const EPG_URLS = [
+  "https://raw.githubusercontent.com/zhao-zg/zhibo/main/epg.json",
+  "https://fastly.jsdelivr.net/gh/zhao-zg/zhibo@main/epg.json",
+];
+const EPG_TIMEOUT_MS = 20000;
+const EPG_RETRY_MS = 300000;
+let epgMap = null;
+let epgAt = 0;
+
+function loadEpg() {
+  if (epgMap && Object.keys(epgMap).length) return epgMap;
+  if (epgAt && Date.now() - epgAt < EPG_RETRY_MS) return epgMap || {};
+  epgAt = Date.now();
+  epgMap = {};
+  for (const url of EPG_URLS) {
+    try {
+      const body = get(url, EPG_TIMEOUT_MS).replace(/^\uFEFF/, "").trim();
+      if (body.charAt(0) !== "{") throw new Error("非 JSON");
+      const data = JSON.parse(body);
+      const rows = data && data.channels;
+      if (!rows || typeof rows !== "object") throw new Error("没有 channels");
+      epgMap = rows;
+      return epgMap;
+    } catch (error) {
+      // 换下一个镜像；都失败就是没有节目单。
+    }
+  }
+  return epgMap;
+}
+
+// epg.json 里一条节目是 [开始毫秒, 分钟数, 标题, 简介?]。
+function programOf(row) {
+  if (!Array.isArray(row) || row.length < 3) return null;
+  const start = num(row[0]);
+  const minutes = num(row[1]);
+  const title = txt(row[2], 80);
+  if (start <= 0 || minutes <= 0 || !title) return null;
+  return {
+    start: start,
+    end: start + minutes * 60000,
+    title: title,
+    description: txt(row[3], 80),
+  };
+}
+
+function liveNow(ids) {
+  const map = loadEpg();
+  const list = Array.isArray(ids) ? ids : [];
+  const now = Date.now();
+  const out = {};
+  for (const id of list) {
+    const rows = map[s(id)];
+    if (!Array.isArray(rows) || !rows.length) continue;
+    let current = null;
+    let next = null;
+    for (const row of rows) {
+      const program = programOf(row);
+      if (!program) continue;
+      if (program.start <= now && now < program.end) {
+        current = program;
+      } else if (program.start > now && (!next || program.start < next.start)) {
+        next = program;
+      }
+    }
+    if (current || next) out[id] = { now: current, next: next };
+  }
+  return out;
+}
+
+function livePrograms(ids, from, to) {
+  const map = loadEpg();
+  const list = Array.isArray(ids) ? ids : [];
+  const begin = num(from);
+  const end = num(to);
+  const out = {};
+  for (const id of list) {
+    const rows = map[s(id)];
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const items = [];
+    for (const row of rows) {
+      const program = programOf(row);
+      if (!program) continue;
+      if (begin && program.end <= begin) continue;
+      if (end && program.start >= end) continue;
+      items.push(program);
+    }
+    if (items.length) out[id] = items;
+  }
+  return out;
+}
+
 // ---------- 分类 / 目录 ----------
 
 function categories() {
@@ -371,4 +496,8 @@ module.exports = {
   search,
   detail,
   resolveMedia,
+  liveCategories,
+  liveChannels,
+  liveNow,
+  livePrograms,
 };

@@ -304,27 +304,54 @@ function liveChannels(category) {
 // EPG 单独一个文件，首次用到才拉；拉不到就当没有节目单，不影响看台。
 const EPG_URLS = [
   "https://raw.githubusercontent.com/zhao-zg/zhibo/main/epg.json",
+  "https://cdn.jsdelivr.net/gh/zhao-zg/zhibo@main/epg.json",
   "https://fastly.jsdelivr.net/gh/zhao-zg/zhibo@main/epg.json",
+  "https://testingcf.jsdelivr.net/gh/zhao-zg/zhibo@main/epg.json",
 ];
 const EPG_TIMEOUT_MS = 20000;
-const EPG_RETRY_MS = 300000;
-// 节目单 3 小时生成一次，一小时拉一次足够；App 长驻不重启也能换到新数据。
-const EPG_TTL_MS = 3600000;
+const EPG_RETRY_MS = 60000;
+// 节目单每小时生成一次；App 长驻不重启也能换到新数据。
+const EPG_TTL_MS = 900000;
 let epgMap = null;
 let epgAt = 0;
+
+// raw/CDN 会缓存 5~10 分钟，按 10 分钟分桶加参数，换桶后一定回源，避免一直吃旧文件。
+function epgUrl(url) {
+  const bucket = Math.floor(Date.now() / 600000);
+  return url + (url.indexOf("?") < 0 ? "?" : "&") + "t=" + bucket;
+}
+
+// 文件里没有任何节目覆盖当前时间，说明拿到的是过期的旧节目单。
+function epgCoversNow(rows, now) {
+  for (const key in rows) {
+    const list = rows[key];
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      if (!Array.isArray(row) || row.length < 2) continue;
+      const start = num(row[0]);
+      const minutes = num(row[1]);
+      if (start > 0 && minutes > 0 && start <= now && now < start + minutes * 60000) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function loadEpg() {
   const loaded = epgMap && Object.keys(epgMap).length > 0;
   const ttl = loaded ? EPG_TTL_MS : EPG_RETRY_MS;
   if (epgAt && Date.now() - epgAt < ttl) return epgMap || {};
   epgAt = Date.now();
+  const now = Date.now();
   for (const url of EPG_URLS) {
     try {
-      const body = get(url, EPG_TIMEOUT_MS).replace(/^\uFEFF/, "").trim();
+      const body = get(epgUrl(url), EPG_TIMEOUT_MS).replace(/^\uFEFF/, "").trim();
       if (body.charAt(0) !== "{") throw new Error("非 JSON");
       const data = JSON.parse(body);
       const rows = data && data.channels;
       if (!rows || typeof rows !== "object") throw new Error("没有 channels");
+      if (!epgCoversNow(rows, now)) throw new Error("节目单已过期");
       epgMap = rows;
       return epgMap;
     } catch (error) {
